@@ -18,7 +18,7 @@ using System.Windows.Forms;
 // in menu order; the names are what gets saved in method.txt
 enum Method { StickFlick, IndexPad, IndexSlide, IndexDoubleTap, FrameDPad }
 enum Hand { Left, Right }
-enum DesktopKeys { SideButtons, DoubleTap, Off }
+[Flags] enum DesktopKeys { Off = 0, SideButtons = 1, DoubleTap = 2 }     // either, both or neither
 
 /// <summary>Turns controller input into walking forward, backward or not at all.</summary>
 class WalkGesture
@@ -148,40 +148,51 @@ class KeyGesture
     const double TapMax = 0.20, GapMax = 0.20;
     const double TypingGap = 0.50;  // a double tap this soon after another key is a word like "guess", not a signal
 
-    public DesktopKeys Keys;
-    bool armed;                     // the keys have been let go since the last stop or change of window
-    int held, lastTap;
+    public DesktopKeys Keys = DesktopKeys.SideButtons;
+    // armed: let go since the last stop or change of window
+    bool keysArmed, mouseArmed;
+    int held, lastTap, mouseHeld;
     double pressedAt, tappedAt, typedAt = -10;
 
-    public void Reset() { armed = false; held = lastTap = 0; }
+    public void Reset() { ResetKeys(); ResetMouse(); }
+    void ResetKeys() { keysArmed = false; held = lastTap = 0; }
+    void ResetMouse() { mouseArmed = false; mouseHeld = 0; }
 
-    /// <summary>Takes the current direction and returns the new one. An opposite key always stops, whatever else is held.</summary>
+    /// <summary>Takes the current direction and returns the new one. W and S always stop the opposite direction,
+    /// whatever else is held. Each side button switches its own direction on and off.</summary>
     public int Update(double now, KeyState k, int walking)
     {
         if (Keys == DesktopKeys.Off || !k.Focused) { Reset(); return walking; }
-        bool side = Keys == DesktopKeys.SideButtons;
-        bool forward = k.W || side && k.Forward, back = k.S || side && k.Back;
-        if (walking > 0 && back || walking < 0 && forward) { Reset(); return 0; }
+        if (walking > 0 && k.S || walking < 0 && k.W) { Reset(); return 0; }
         if (k.Typing) typedAt = now;
 
-        bool up = side ? k.Forward : k.W, down = side ? k.Back : k.S;
-        if (up && down) Reset();
-        if (!armed) { armed = !up && !down; return walking; }
-        int dir = up ? 1 : down ? -1 : 0;
-        int start = side ? Press(dir) : DoubleTap(now, dir);
-        if (walking != 0 || start == 0 || (start > 0 ? back : forward)) return walking;
-        return start;
+        int click = (Keys & DesktopKeys.SideButtons) != 0 ? Click(k.Forward, k.Back) : 0;
+        int taps = (Keys & DesktopKeys.DoubleTap) != 0 ? DoubleTap(now, k.W, k.S) : 0;
+        if (click != 0)
+        {
+            ResetKeys();
+            if (click == walking) return 0;
+            return (click > 0 ? k.S : k.W) ? 0 : click;     // the opposite key is held, which means stop
+        }
+        return walking == 0 ? taps : walking;
     }
 
-    int Press(int dir)
+    // 1 or -1 at the moment a side button goes down
+    int Click(bool forward, bool back)
     {
-        bool pressed = dir != held;
-        held = dir;
+        if (forward && back) ResetMouse();
+        if (!mouseArmed) { mouseArmed = !forward && !back; return 0; }
+        int dir = forward ? 1 : back ? -1 : 0;
+        bool pressed = dir != mouseHeld;
+        mouseHeld = dir;
         return pressed ? dir : 0;
     }
 
-    int DoubleTap(double now, int dir)
+    int DoubleTap(double now, bool w, bool s)
     {
+        if (w && s) ResetKeys();
+        if (!keysArmed) { keysArmed = !w && !s; return 0; }
+        int dir = w ? 1 : s ? -1 : 0;
         if (dir == held) return 0;
         if (held != 0) { lastTap = now - pressedAt <= TapMax ? held : 0; tappedAt = now; }
         held = dir;
@@ -533,7 +544,15 @@ static class Program
         "Double-flick the stick (any controller)", "Press the pad's top / bottom (Index)",
         "Slide forward / back on the pad (Index)", "Double-tap the pad's top / bottom (Index)", "D-pad up / down (Steam Frame, left hand only)" };
     static readonly string[] HandNames = { "Left hand", "Right hand" };
-    static readonly string[] KeyNames = { "Mouse side buttons", "Double-tap W / S", "Off" };
+    static readonly string[] KeyNames = { "Mouse 5 / Mouse 4 (forward / back)", "Double-tap W / S" };     // in the order of the flags
+
+    static DesktopKeys LoadKeys(string file)
+    {
+        DesktopKeys v;
+        try { if (Enum.TryParse(File.ReadAllText(file).Trim(), out v) && (v & ~(DesktopKeys.SideButtons | DesktopKeys.DoubleTap)) == 0) return v; }
+        catch (IOException) { }
+        return DesktopKeys.SideButtons;
+    }
 
     static T Load<T>(string file) where T : struct
     {
@@ -611,7 +630,7 @@ static class Program
         Walker walker = new Walker();
         WalkGesture gesture = walker.Controller;
         gesture.Method = Load<Method>(settings);
-        walker.Keyboard.Keys = Load<DesktopKeys>(keysFile);
+        walker.Keyboard.Keys = LoadKeys(keysFile);
         Hand hand = Load<Hand>(handFile);
         Func<Hand> active = () => gesture.Method == Method.FrameDPad ? Hand.Left : hand;    // the Frame's right side has no D-pad
         System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
@@ -658,12 +677,20 @@ static class Program
         });
         menu.MenuItems.Add("-");
         menu.MenuItems.Add(new MenuItem("On desktop, start walking with:") { Enabled = false });
-        MenuItem[] keyChoices = AddChoices(menu, KeyNames, (int)walker.Keyboard.Keys, delegate(int i)
+        MenuItem[] keyChoices = new MenuItem[KeyNames.Length];
+        for (int i = 0; i < keyChoices.Length; i++)
         {
-            walker.Keyboard.Keys = (DesktopKeys)i;
-            walker.Stop();
-            save(keysFile, walker.Keyboard.Keys.ToString());
-        });
+            DesktopKeys flag = (DesktopKeys)(1 << i);
+            MenuItem item = keyChoices[i] = new MenuItem(KeyNames[i]) { Checked = (walker.Keyboard.Keys & flag) != 0 };
+            item.Click += delegate
+            {
+                walker.Keyboard.Keys ^= flag;
+                item.Checked = !item.Checked;
+                walker.Stop();
+                save(keysFile, walker.Keyboard.Keys.ToString());
+            };
+            menu.MenuItems.Add(item);
+        }
         menu.MenuItems.Add("-");
         MenuItem autoStart = new MenuItem("Start with SteamVR");
         autoStart.Click += delegate
@@ -735,10 +762,11 @@ static class Program
                         handChoices[k].PerformClick();
                         Console.WriteLine(handChoices[k].Text + " -> saved " + Load<Hand>(handFile) + ", checked: " + Array.FindAll(handChoices, x => x.Checked).Length + " " + handChoices[k].Checked);
                     }
-                    foreach (MenuItem c in keyChoices)
+                    for (int k = 0; k < 4; k++)     // through every combination
                     {
+                        MenuItem c = keyChoices[k % 2];
                         c.PerformClick();
-                        Console.WriteLine(c.Text + " -> saved " + Load<DesktopKeys>(keysFile) + ", checked: " + Array.FindAll(keyChoices, x => x.Checked).Length + " " + c.Checked);
+                        Console.WriteLine(c.Text + " -> saved " + LoadKeys(keysFile) + ", checked: " + Array.FindAll(keyChoices, x => x.Checked).Length + " " + c.Checked);
                     }
                 }
                 if (now > 5) { Application.Exit(); return; }
@@ -929,16 +957,28 @@ static class Program
             w = NewWalker(DesktopKeys.SideButtons, ref t);
             Expect(n + "double tap does not start", TapKeys(w, ref t, key, 2) == 0);
             Expect(n + "press starts", TapKeys(w, ref t, button, 1) == d);
-            Expect(n + "same press keeps going", TapKeys(w, ref t, button, 1) == d);
-            Expect(n + "opposite press stops", TapKeys(w, ref t, otherButton, 1) == 0);
-            Expect(n + "opposite again reverses", TapKeys(w, ref t, otherButton, 1) == -d);
-            Expect(n + "opposite key stops", Hold(w, ref t, 0.05, key) == 0);
-            Expect(n + "works while the key is held", Hold(w, ref t, 0.1, key + button) == d && Hold(w, ref t, 1, "") == d);
+            Expect(n + "same press again stops", TapKeys(w, ref t, button, 1) == 0);
+            Expect(n + "and again starts", TapKeys(w, ref t, button, 1) == d);
+            Expect(n + "other button turns around", TapKeys(w, ref t, otherButton, 1) == -d);
+            Expect(n + "and its next press stops", TapKeys(w, ref t, otherButton, 1) == 0);
+            Expect(n + "holding the button only counts once", Hold(w, ref t, 3, button) == d && Hold(w, ref t, 0.5, "") == d);
+            Expect(n + "opposite key stops", Hold(w, ref t, 0.05, other) == 0);
+            Hold(w, ref t, 0.5, "");
+            Expect(n + "does not start against a held key", Hold(w, ref t, 0.5, other + button) == 0 && Hold(w, ref t, 0.5, "") == 0);
+            Expect(n + "works while the key is held", Hold(w, ref t, 0.1, key) == 0 && Hold(w, ref t, 0.1, key + button) == d && Hold(w, ref t, 1, "") == d);
             w.Stop();
             Expect(n + "stop works while the button is held", Hold(w, ref t, 0.5, button) == 0);
             Hold(w, ref t, 0.5, "x" + button);
             Expect(n + "held while switching to VRChat does not start", Hold(w, ref t, 0.5, button) == 0);
             Expect(n + "both together do not start", Hold(w, ref t, 0.1, "") == 0 && Hold(w, ref t, 0.5, "fb") == 0 && Hold(w, ref t, 0.5, button) == 0);
+
+            n = d > 0 ? "mouse and keys forward: " : "mouse and keys backward: ";
+            w = NewWalker(DesktopKeys.SideButtons | DesktopKeys.DoubleTap, ref t);
+            Expect(n + "button starts, opposite key stops", TapKeys(w, ref t, button, 1) == d && TapKeys(w, ref t, other, 1) == 0);
+            Expect(n + "double tap starts, button stops", TapKeys(w, ref t, key, 2) == d && TapKeys(w, ref t, button, 1) == 0);
+            Expect(n + "double tap starts, other button turns around", TapKeys(w, ref t, key, 2) == d && TapKeys(w, ref t, otherButton, 1) == -d);
+            Expect(n + "key only stops that, even tapped twice", TapKeys(w, ref t, key, 2) == 0);
+            Expect(n + "same key does not stop the button's walk", TapKeys(w, ref t, button, 1) == d && TapKeys(w, ref t, key, 2) == d);
 
             n = d > 0 ? "both inputs forward: " : "both inputs backward: ";
             SteamVR still = new SteamVR(true) { HasStick = true }, pull = new SteamVR(true) { HasStick = true, StickY = -d, LeftStickY = -d };
@@ -949,11 +989,11 @@ static class Program
             Expect(n + "key stops a controller walk", Hold(w, ref t, 0.05, other, still) == 0);
             w.Walking = d; Hold(w, ref t, 0.5, "", still);
             Expect(n + "dead controllers stop a controller walk", Hold(w, ref t, 1.5, "") == 0);
-            TapKeys(w, ref t, button, 1); TapKeys(w, ref t, otherButton, 1);
+            TapKeys(w, ref t, button, 2);
             w.Walking = d; Hold(w, ref t, 0.5, "", still);
             Expect(n + "and still do after a keyboard walk", Hold(w, ref t, 1.5, "") == 0);
             w.Walking = d; Hold(w, ref t, 0.5, "", still);
-            Expect(n + "a stop wins over a start at the same time", Hold(w, ref t, 0.015, button, pull) == 0);
+            Expect(n + "a stop wins over a start at the same time", Hold(w, ref t, 0.015, otherButton, pull) == 0);
 
             w = NewWalker(DesktopKeys.Off, ref t);
             Expect(n + "off ignores every key", TapKeys(w, ref t, key, 2) == 0 && TapKeys(w, ref t, button, 2) == 0);

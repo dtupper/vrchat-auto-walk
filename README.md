@@ -16,18 +16,20 @@ Windows may warn you the first time, because the app isn't signed. If you don't 
 
 ## Walking on desktop
 
-Right-click the tray icon to pick how you want to start walking.
+Right-click the tray icon to pick how you want to start walking. You can tick both methods and use whichever you like, or untick both to turn the desktop controls off.
 
-| Method | Forward | Backward |
-| --- | --- | --- |
-| Mouse side buttons (default) | Press the forward button | Press the back button |
-| Double-tap W / S | Tap W twice, quickly | Tap S twice, quickly |
+| Method | Forward | Backward | To stop |
+| --- | --- | --- | --- |
+| Mouse 5 / Mouse 4 (on by default) | Press Mouse 5 | Press Mouse 4 | Press the same button again |
+| Double-tap W / S | Tap W twice, quickly | Tap S twice, quickly | Press the opposite key |
 
-To stop, press the key or side button for the opposite direction. S stops you when you're walking forward and W stops you when you're walking backward, whichever method you chose.
+Mouse 4 and Mouse 5 are the thumb buttons on the side of the mouse, which go back and forward in a web browser. If you're walking one way and press the button for the other, you turn around and keep walking.
+
+S stops you when you're walking forward and W stops you when you're walking backward, even if you started with the mouse.
 
 You keep walking when you switch to another window, but your keys can't stop you until you switch back. "Stop walking" in the tray menu works from anywhere.
 
-Auto Walk can't tell when you're typing in VRChat's chatbox. Typing the opposite letter there stops you, and with double-tap a "www" or "ss" on its own can start you walking. The side buttons don't have that second problem.
+Auto Walk can't tell when you're typing in VRChat's chatbox. Typing the opposite letter there stops you, and with double-tap a "www" or "ss" on its own can start you walking. Typing can't start you walking if only the mouse buttons are ticked.
 
 ## Walking in VR
 
