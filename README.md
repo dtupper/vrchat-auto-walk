@@ -49,6 +49,7 @@ To stop, push the left stick the opposite way, or do your chosen gesture in the 
 
 ## Things worth knowing
 
+- You always move at running speed, as if you were holding Shift, in worlds that allow running.
 - You keep walking while the SteamVR overlay is open, but your controllers can't stop you until you close it.
 - You stop if VRChat or SteamVR closes. If you started walking with a controller, you also stop when it turns off.
 - If SteamVR opened Auto Walk, it closes with SteamVR. If you opened it yourself, it stays open.

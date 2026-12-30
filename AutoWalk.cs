@@ -288,22 +288,27 @@ class Osc
     readonly int port;
     public Osc(int port) { this.port = port; }
 
-    public static byte[] Packet(string address, float value)
+    static byte[] Packet(string address, char type, byte[] v)
     {
         int len = (address.Length / 4 + 1) * 4;
         byte[] p = new byte[len + 8];
         Encoding.ASCII.GetBytes(address, 0, address.Length, p, 0);
-        p[len] = (byte)','; p[len + 1] = (byte)'f';
-        byte[] v = BitConverter.GetBytes(value);
+        p[len] = (byte)','; p[len + 1] = (byte)type;
         Array.Reverse(v);
         v.CopyTo(p, len + 4);
         return p;
     }
 
-    public void Forward(float value)
+    void Send(byte[] p)
     {
-        byte[] p = Packet("/input/Vertical", value);
         try { udp.Send(p, p.Length, "127.0.0.1", port); } catch (SocketException) { }
+    }
+
+    /// <summary>1 forward, -1 backward, 0 to stop. Always runs, like holding Shift, and lets go of it when you stop.</summary>
+    public void Move(int dir)
+    {
+        Send(Packet("/input/Run", 'i', BitConverter.GetBytes(dir != 0 ? 1 : 0)));
+        Send(Packet("/input/Vertical", 'f', BitConverter.GetBytes((float)dir)));
     }
 }
 
@@ -641,7 +646,7 @@ static class Program
         double nextLook = 0;
         SteamVRWatch watch = new SteamVRWatch();
         int server = 0;     // the SteamVR we're connected to
-        osc.Forward(0f);
+        osc.Move(0);
 
         NotifyIcon tray = new NotifyIcon { Icon = new Icon(typeof(Program).Assembly.GetManifestResourceStream("AutoWalk.ico"), SystemInformation.SmallIconSize), Text = "Auto Walk: ready", Visible = true };
         ContextMenu menu = new ContextMenu();
@@ -725,7 +730,7 @@ static class Program
         {
             // stop first: SteamVR may end this program if it takes too long to let go
             walker.Stop();
-            for (int i = 0; i < 3; i++) osc.Forward(0f);
+            for (int i = 0; i < 3; i++) osc.Move(0);
             watch.Closed(server);
             vr.Close();
             vr = new SteamVR(true);
@@ -791,17 +796,17 @@ static class Program
                 was = walker.Walking;
                 vr.Buzz(was != 0, active());
                 tray.Text = was > 0 ? "Auto Walk: forward" : was < 0 ? "Auto Walk: backward" : "Auto Walk: ready";
-                if (was == 0) for (int i = 0; i < 3; i++) osc.Forward(0f);
+                if (was == 0) for (int i = 0; i < 3; i++) osc.Move(0);
                 nextSend = 0;
             }
-            if (was != 0 && now >= nextSend) { osc.Forward(was); nextSend = now + Resend; }
+            if (was != 0 && now >= nextSend) { osc.Move(was); nextSend = now + Resend; }
         };
         timer.Start();
         try { Application.Run(); }
         finally
         {
             timer.Stop();
-            for (int i = 0; i < 3; i++) osc.Forward(0f);    // never leave you walking
+            for (int i = 0; i < 3; i++) osc.Move(0);    // never leave you walking
             tray.Visible = false;
             vr.Close();
         }
@@ -1134,11 +1139,17 @@ static class Program
         using (UdpClient rx = new UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0)))
         {
             rx.Client.ReceiveTimeout = 2000;
-            new Osc(((System.Net.IPEndPoint)rx.Client.LocalEndPoint).Port).Forward(1f);
+            Osc osc = new Osc(((System.Net.IPEndPoint)rx.Client.LocalEndPoint).Port);
             System.Net.IPEndPoint from = null;
-            string got = BitConverter.ToString(rx.Receive(ref from));
-            string want = BitConverter.ToString(Encoding.ASCII.GetBytes("/input/Vertical\0,f\0\0")) + "-3F-80-00-00";
-            Expect("OSC message is byte-exact", got == want);
+            string run = BitConverter.ToString(Encoding.ASCII.GetBytes("/input/Run\0\0,i\0\0")), vertical = BitConverter.ToString(Encoding.ASCII.GetBytes("/input/Vertical\0,f\0\0"));
+            string[] runs = { "-00-00-00-01", "-00-00-00-00", "-00-00-00-01" }, moves = { "-3F-80-00-00", "-00-00-00-00", "-BF-80-00-00" };
+            for (int i = 0; i < 3; i++)
+            {
+                int dir = 1 - i;
+                osc.Move(dir);
+                Expect("OSC run message is byte-exact for " + dir, BitConverter.ToString(rx.Receive(ref from)) == run + runs[i]);
+                Expect("OSC move message is byte-exact for " + dir, BitConverter.ToString(rx.Receive(ref from)) == vertical + moves[i]);
+            }
         }
         return failed;
     }
