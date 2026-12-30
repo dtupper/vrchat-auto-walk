@@ -18,7 +18,7 @@ using System.Windows.Forms;
 // in menu order; the names are what gets saved in method.txt
 enum Method { StickFlick, IndexPad, IndexSlide, IndexDoubleTap, FrameDPad }
 enum Hand { Left, Right }
-[Flags] enum DesktopKeys { Off = 0, SideButtons = 1, DoubleTap = 2 }     // either, both or neither
+enum DesktopKeys { Off, SideButtons, DoubleTap, Both }     // Both is the other two added up
 
 /// <summary>Turns controller input into walking forward, backward or not at all.</summary>
 class WalkGesture
@@ -205,16 +205,14 @@ class KeyGesture
 }
 
 /// <summary>One direction shared by the controllers and the keyboard. A stop from either wins over a start from the other.</summary>
-class Walker
+class Walker : WalkGesture
 {
-    public readonly WalkGesture Controller = new WalkGesture();
     public readonly KeyGesture Keyboard = new KeyGesture();
-    public int Walking;             // 1 forward, -1 backward, 0 not walking
     bool byKeyboard;                // then it doesn't matter that the controllers are off
 
     public void Stop()
     {
-        Walking = Controller.Walking = 0;
+        Walking = 0;
         byKeyboard = false;
         Keyboard.Reset();
     }
@@ -222,11 +220,10 @@ class Walker
     public void Update(double now, SteamVR vr, bool controllerBlocked, KeyState keys)
     {
         int before = Walking;
-        Controller.Walking = before;
-        Controller.Update(now, vr.HasStick, vr.StickY, vr.PadPressed, vr.PadY, vr.DPad, vr.PadTouched, vr.LeftStickY, controllerBlocked || byKeyboard);
+        Update(now, vr.HasStick, vr.StickY, vr.PadPressed, vr.PadY, vr.DPad, vr.PadTouched, vr.LeftStickY, controllerBlocked || byKeyboard);
         int byKeys = Keyboard.Update(now, keys, before);
-        if (before != 0 && (Controller.Walking == 0 || byKeys == 0)) { Stop(); return; }
-        if (Controller.Walking != before) { Walking = Controller.Walking; byKeyboard = false; }
+        if (before != 0 && (Walking == 0 || byKeys == 0)) Stop();
+        else if (Walking != before) byKeyboard = false;
         else if (byKeys != before) { Walking = byKeys; byKeyboard = true; }
     }
 }
@@ -304,11 +301,11 @@ class Osc
         try { udp.Send(p, p.Length, "127.0.0.1", port); } catch (SocketException) { }
     }
 
-    /// <summary>1 forward, -1 backward, 0 to stop. Always runs, like holding Shift, and lets go of it when you stop.</summary>
-    public void Move(int dir)
+    // always runs, like holding Shift, and lets go of it when you stop
+    public void Forward(float value)
     {
-        Send(Packet("/input/Run", 'i', BitConverter.GetBytes(dir != 0 ? 1 : 0)));
-        Send(Packet("/input/Vertical", 'f', BitConverter.GetBytes((float)dir)));
+        Send(Packet("/input/Run", 'i', BitConverter.GetBytes(value != 0 ? 1 : 0)));
+        Send(Packet("/input/Vertical", 'f', BitConverter.GetBytes(value)));
     }
 }
 
@@ -551,19 +548,11 @@ static class Program
     static readonly string[] HandNames = { "Left hand", "Right hand" };
     static readonly string[] KeyNames = { "Mouse 5 / Mouse 4 (forward / back)", "Double-tap W / S" };     // in the order of the flags
 
-    static DesktopKeys LoadKeys(string file)
-    {
-        DesktopKeys v;
-        try { if (Enum.TryParse(File.ReadAllText(file).Trim(), out v) && (v & ~(DesktopKeys.SideButtons | DesktopKeys.DoubleTap)) == 0) return v; }
-        catch (IOException) { }
-        return DesktopKeys.SideButtons;
-    }
-
-    static T Load<T>(string file) where T : struct
+    static T Load<T>(string file, T missing = default(T)) where T : struct
     {
         T v;
-        try { return Enum.TryParse(File.ReadAllText(file).Trim(), out v) && Enum.IsDefined(typeof(T), v) ? v : default(T); }
-        catch (IOException) { return default(T); }
+        try { return Enum.TryParse(File.ReadAllText(file).Trim(), out v) && Enum.IsDefined(typeof(T), v) ? v : missing; }
+        catch (IOException) { return missing; }
     }
 
     [STAThread]
@@ -632,10 +621,8 @@ static class Program
         Osc osc = new Osc(dryPort > 0 ? dryPort : 9000);
         string folder = AppDomain.CurrentDomain.BaseDirectory, suffix = dryPort > 0 ? "-test.txt" : ".txt";
         string settings = Path.Combine(folder, "method" + suffix), handFile = Path.Combine(folder, "hand" + suffix), keysFile = Path.Combine(folder, "desktop" + suffix);
-        Walker walker = new Walker();
-        WalkGesture gesture = walker.Controller;
-        gesture.Method = Load<Method>(settings);
-        walker.Keyboard.Keys = LoadKeys(keysFile);
+        Walker gesture = new Walker { Method = Load<Method>(settings) };
+        gesture.Keyboard.Keys = Load(keysFile, DesktopKeys.SideButtons);
         Hand hand = Load<Hand>(handFile);
         Func<Hand> active = () => gesture.Method == Method.FrameDPad ? Hand.Left : hand;    // the Frame's right side has no D-pad
         System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
@@ -646,7 +633,7 @@ static class Program
         double nextLook = 0;
         SteamVRWatch watch = new SteamVRWatch();
         int server = 0;     // the SteamVR we're connected to
-        osc.Move(0);
+        osc.Forward(0f);
 
         NotifyIcon tray = new NotifyIcon { Icon = new Icon(typeof(Program).Assembly.GetManifestResourceStream("AutoWalk.ico"), SystemInformation.SmallIconSize), Text = "Auto Walk: ready", Visible = true };
         ContextMenu menu = new ContextMenu();
@@ -667,7 +654,7 @@ static class Program
         MenuItem[] choices = AddChoices(menu, MethodNames, (int)gesture.Method, delegate(int i)
         {
             gesture.Method = (Method)i;
-            walker.Stop();
+            gesture.Stop();
             save(settings, gesture.Method.ToString());
             checkInputs();
         });
@@ -676,7 +663,7 @@ static class Program
         MenuItem[] handChoices = AddChoices(menu, HandNames, (int)hand, delegate(int i)
         {
             hand = (Hand)i;
-            walker.Stop();
+            gesture.Stop();
             save(handFile, hand.ToString());
             checkInputs();
         });
@@ -686,13 +673,13 @@ static class Program
         for (int i = 0; i < keyChoices.Length; i++)
         {
             DesktopKeys flag = (DesktopKeys)(1 << i);
-            MenuItem item = keyChoices[i] = new MenuItem(KeyNames[i]) { Checked = (walker.Keyboard.Keys & flag) != 0 };
+            MenuItem item = keyChoices[i] = new MenuItem(KeyNames[i]) { Checked = (gesture.Keyboard.Keys & flag) != 0 };
             item.Click += delegate
             {
-                walker.Keyboard.Keys ^= flag;
+                gesture.Keyboard.Keys ^= flag;
                 item.Checked = !item.Checked;
-                walker.Stop();
-                save(keysFile, walker.Keyboard.Keys.ToString());
+                gesture.Stop();
+                save(keysFile, gesture.Keyboard.Keys.ToString());
             };
             menu.MenuItems.Add(item);
         }
@@ -713,31 +700,18 @@ static class Program
         };
         showAutoStart();
         menu.MenuItems.Add(autoStart);
-        Action<int> connect = delegate(int found)
-        {
-            try
-            {
-                vr = new SteamVR(false);
-                server = found;
-                showAutoStart();
-            }
-            catch (Exception e)
-            {
-                if (watch.Failed(found, e is SteamVR.NotRunning)) tray.ShowBalloonTip(4000, "Auto Walk", "Couldn't use SteamVR: " + e.Message, ToolTipIcon.Warning);
-            }
-        };
         Action disconnect = delegate
         {
             // stop first: SteamVR may end this program if it takes too long to let go
-            walker.Stop();
-            for (int i = 0; i < 3; i++) osc.Move(0);
+            gesture.Stop();
+            for (int i = 0; i < 3; i++) osc.Forward(0f);
             watch.Closed(server);
             vr.Close();
             vr = new SteamVR(true);
             showAutoStart();
         };
         menu.MenuItems.Add("-");
-        menu.MenuItems.Add(new MenuItem("Stop walking", delegate { walker.Stop(); }));
+        menu.MenuItems.Add(new MenuItem("Stop walking", delegate { gesture.Stop(); }));
         menu.MenuItems.Add(new MenuItem("Exit", delegate { Application.Exit(); }));
         tray.ContextMenu = menu;
         System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 15 };
@@ -750,10 +724,10 @@ static class Program
             }
             vr.Read(active());
             double now = clock.Elapsed.TotalSeconds;
-            if (dryPort == 0) walker.Update(now, vr, !vr.HasStick && vr.InUse(active()), Desktop.Read(vrchat));
+            if (dryPort == 0) gesture.Update(now, vr, !vr.HasStick && vr.InUse(active()), Desktop.Read(vrchat));
             else
             {
-                walker.Walking = now > 1 && now < 2.5 ? 1 : now > 3.5 ? -1 : 0;
+                gesture.Walking = now > 1 && now < 2.5 ? 1 : now > 3.5 ? -1 : 0;
                 if (now > 0.5 && !clicked)
                 {
                     clicked = true;
@@ -771,7 +745,7 @@ static class Program
                     {
                         MenuItem c = keyChoices[k % 2];
                         c.PerformClick();
-                        Console.WriteLine(c.Text + " -> saved " + LoadKeys(keysFile) + ", checked: " + Array.FindAll(keyChoices, x => x.Checked).Length + " " + c.Checked);
+                        Console.WriteLine(c.Text + " -> saved " + Load<DesktopKeys>(keysFile) + ", checked: " + Array.FindAll(keyChoices, x => x.Checked).Length + " " + c.Checked);
                     }
                 }
                 if (now > 5) { Application.Exit(); return; }
@@ -787,26 +761,31 @@ static class Program
                     if (!vr.Offline && Array.IndexOf(servers, server) < 0) disconnect();
                     int found = servers.Length > 0 ? servers[0] : 0;
                     // connecting can take a moment, and a key pressed to stop would be missed
-                    if (vr.Offline && watch.ShouldConnect(found) && walker.Walking == 0) connect(found);
+                    if (vr.Offline && watch.ShouldConnect(found) && gesture.Walking == 0)
+                        try { vr = new SteamVR(false); server = found; showAutoStart(); }
+                        catch (Exception e)
+                        {
+                            if (watch.Failed(found, e is SteamVR.NotRunning)) tray.ShowBalloonTip(4000, "Auto Walk", "Couldn't use SteamVR: " + e.Message, ToolTipIcon.Warning);
+                        }
                 }
             }
-            if (vrchat.Length == 0 && walker.Walking != 0) walker.Stop();   // so you never start VRChat already walking
-            if (walker.Walking != was)
+            if (vrchat.Length == 0) gesture.Stop();   // so you never start VRChat already walking
+            if (gesture.Walking != was)
             {
-                was = walker.Walking;
+                was = gesture.Walking;
                 vr.Buzz(was != 0, active());
                 tray.Text = was > 0 ? "Auto Walk: forward" : was < 0 ? "Auto Walk: backward" : "Auto Walk: ready";
-                if (was == 0) for (int i = 0; i < 3; i++) osc.Move(0);
+                if (was == 0) for (int i = 0; i < 3; i++) osc.Forward(0f);
                 nextSend = 0;
             }
-            if (was != 0 && now >= nextSend) { osc.Move(was); nextSend = now + Resend; }
+            if (was != 0 && now >= nextSend) { osc.Forward(was); nextSend = now + Resend; }
         };
         timer.Start();
         try { Application.Run(); }
         finally
         {
             timer.Stop();
-            for (int i = 0; i < 3; i++) osc.Move(0);    // never leave you walking
+            for (int i = 0; i < 3; i++) osc.Forward(0f);    // never leave you walking
             tray.Visible = false;
             vr.Close();
         }
@@ -1146,7 +1125,7 @@ static class Program
             for (int i = 0; i < 3; i++)
             {
                 int dir = 1 - i;
-                osc.Move(dir);
+                osc.Forward(dir);
                 Expect("OSC run message is byte-exact for " + dir, BitConverter.ToString(rx.Receive(ref from)) == run + runs[i]);
                 Expect("OSC move message is byte-exact for " + dir, BitConverter.ToString(rx.Receive(ref from)) == vertical + moves[i]);
             }
